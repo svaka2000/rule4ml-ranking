@@ -1,0 +1,25 @@
+[project]
+name = "rule4ml-ranking"
+version = "0.1.0"
+description = "How often does rule4ml put two FPGA designs in the wrong order?"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "rule4ml==0.3.0",
+    "huggingface_hub",
+    "numpy",
+    "pandas",
+    "scipy",
+    "matplotlib",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "jupyter",
+    "nbconvert",
+    "ipykernel",
+    "jupytext>=1.19.7",
+]
+
+[tool.uv]
+package = false
