@@ -80,4 +80,4 @@ uv run pytest
 | `analysis.ipynb` | All results and figures (`analysis.py` is the same notebook as a script) |
 | `results/` | Every table behind the figures, as CSV |
 
-Data: [wa-hls4ml](https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml) (CC BY-NC 4.0), downloaded by the scripts and not stored here.
+Data: [wa-hls4ml](https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml) (CC BY-NC 4.0). The scripts download the raw files; `results/exemplar_designs.csv` is a table made from them, under the same license.
