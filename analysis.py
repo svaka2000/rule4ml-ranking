@@ -15,15 +15,15 @@
 # # How often does rule4ml put two designs in the wrong order?
 #
 # SNAC-Pack's search doesn't synthesize every candidate. It asks rule4ml to
-# estimate each candidate's FPGA cost and keeps the ones that look best. So what
-# matters for the search is whether rule4ml picks the right design out of two,
-# not only how close its numbers are. The SNAC-Pack 2.0 paper notes that
-# "surrogate rank during search can disagree with Vivado timing".
+# estimate each candidate's FPGA cost and keeps the ones that look best. So for
+# the search, what matters is whether rule4ml picks the right design out of two,
+# not only how close its numbers are.
 #
-# This notebook measures how often that happens, on the wa-hls4ml **exemplar
-# set**: 887 synthesis runs of seven hand-built science models (Jet, Anomaly,
-# Particle, ...). Rule4ml's tutorial says these models were kept out of its
-# predictors' training data.
+# This notebook measures that on the wa-hls4ml **exemplar set**: 887 synthesis
+# runs of seven hand-built science models (Anomaly, Automlp, Bipc, Cookie, Jet,
+# Particle, Quarks). Everything here is about **these seven models**. With only
+# seven, which models you test matters more than anything else, and the
+# intervals below show that.
 #
 # Two rule4ml versions:
 #
@@ -37,28 +37,41 @@
 # - **clock cycles**
 #
 # The search compares different architectures under the same hls4ml settings,
-# so the main test uses exactly those pairs: two different models, same board,
-# bit width, reuse factor, strategy, clock and Vivado version.
+# so the test uses exactly those pairs: two different models, same board, bit
+# width, reuse factor, strategy, clock and Vivado version.
+#
+# One model needs a note up front. Bipc has skip connections. When SNAC-Pack
+# runs with hardware metrics on, its planner drops ConvAttn, the only block with
+# a residual connection (`utils/search_planner.py`, `utils/tf_blocks.py`), so
+# the search never builds a Bipc-like model. Results are shown with and
+# without Bipc.
 
 # %%
+import importlib.util
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from rule4ml.models.metrics import smape
 
-from exemplar import avg_resource_pct
-from ranking import DEFAULT_BINS, accuracy_by_gap, bootstrap_accuracy_by_gap, pairwise_order
+from exemplar import BOARDS, avg_resource_pct
+from ranking import DEFAULT_BINS, bootstrap_accuracy_by_gap, cluster_bootstrap, pairwise_order
 
 N_BOOT = 2000
 VERSIONS = ("0.2.0", "0.3.0")
 
-designs = pd.read_csv("results/exemplar_designs.csv")
+designs = pd.read_csv("results/exemplar_designs.csv", dtype={"vivado": str, "hls4ml": str})
 predictions = {
     "0.2.0": pd.read_csv("results/predictions_rule4ml_0.2.0.csv"),
     "0.3.0": pd.read_csv("results/predictions_rule4ml_0.3.0.csv"),
 }
 for p in predictions.values():
     assert (p["uuid"] == designs["uuid"]).all()
+
+SETTINGS = designs["setting"].to_numpy()
+MODELS = designs["model"].to_numpy()
+EVERYTHING = np.ones(len(designs), dtype=bool)
+NO_BIPC = MODELS != "Bipc"
 
 print(f"{len(designs)} designs, {designs['model'].nunique()} models, {designs['setting'].nunique()} settings")
 designs.groupby("model").agg(designs=("uuid", "size"), median_luts=("lut", "median"))
@@ -71,7 +84,7 @@ designs.groupby("model").agg(designs=("uuid", "size"), median_luts=("lut", "medi
 #   rounds to 2 digits. That is the number the search actually compares.
 # - Each version is scored against the latency it was trained to predict:
 #   0.2.0 predicts the average of min and max cycles, 0.3.0 predicts max cycles.
-#   The two are equal for 626 of the 887 designs.
+#   They differ by at most 0.6% on these designs, and no pair changes gap group.
 
 # %%
 truth_resource = avg_resource_pct(designs["lut"], designs["ff"], designs["bram"], designs["dsp"], designs["board"])
@@ -91,10 +104,13 @@ for v in VERSIONS:
 # %% [markdown]
 # ## Sanity checks
 #
-# **1. The 0.2.0 numbers match what SNAC-Pack itself would get.** `predict_v020.py`
-# rebuilt 40 of the designs as Keras models and called
-# `MultiModelWrapper.predict`, exactly like SNAC-Pack's search does. It stops
-# with an error if any prediction differs by more than rule4ml's 2-digit rounding.
+# **1. The 0.2.0 numbers match what SNAC-Pack's call path gives.** `predict_v020.py`
+# rebuilt 40 of the designs as Keras models and called `MultiModelWrapper.predict`,
+# like SNAC-Pack's search does, and stops with an error if any prediction differs by
+# more than rule4ml's 2-digit rounding. Two differences from SNAC-Pack's real call:
+# this check passes each design's own hls4ml and Vivado versions, while SNAC-Pack
+# passes none (see "How SNAC-Pack calls rule4ml" below), and Bipc can't be rebuilt
+# because the dataset doesn't record which layers feed its skip connections.
 
 # %%
 check = pd.read_csv("results/check_snacpack_path_0.2.0.csv").set_index("uuid")
@@ -106,12 +122,11 @@ pd.DataFrame(
 )
 
 # %% [markdown]
-# **2. Plain error scores look like what rule4ml and the wa-hls4ml paper report.**
-# SMAPE is rule4ml's own function (0 to 200%). For 0.3.0, `predict_v030.py` also
-# saved rule4ml's built-in `evaluate()` numbers, and they should match the column here.
-# The wa-hls4ml paper (Table 5) scores its GNN on these same models, but it removed
-# activation layers first, and rule4ml 0.2.0 ships a slightly updated GNN, so only a
-# rough match is expected there (for Jet, the paper has LUT 80.8% and Cycles 86.6%).
+# **2. Plain error scores.** SMAPE is rule4ml's own function (0 to 200%). For 0.3.0,
+# `predict_v030.py` also saved rule4ml's built-in `evaluate()` numbers, and they
+# should match the column here. There is no clean outside reference for 0.2.0: the
+# GNN in the wa-hls4ml paper (Table 5) uses GATv2 layers, while rule4ml 0.2.0's uses
+# GINConv layers (`rule4ml/models/architectures.py`), so they are different models.
 
 # %%
 def r2(true, pred):
@@ -119,75 +134,90 @@ def r2(true, pred):
     return 1 - np.sum((true - pred) ** 2) / np.sum((true - true.mean()) ** 2)
 
 
-error_rows = []
-for v in VERSIONS:
-    for target in ("lut", "ff", "dsp", "bram", "cycles"):
-        true, pred = scores[v][target]
-        jet = (designs["model"] == "Jet").to_numpy()
-        error_rows.append({"rule4ml": v, "target": target, "SMAPE %": smape(true, pred), "R2": r2(true, pred),
-                           "Jet SMAPE %": smape(true[jet], pred[jet])})
-errors = pd.DataFrame(error_rows)
+errors = pd.DataFrame([
+    {"rule4ml": v, "target": t, "SMAPE %": smape(*scores[v][t]), "R2": r2(*scores[v][t])}
+    for v in VERSIONS for t in ("lut", "ff", "dsp", "bram", "cycles")
+])
 builtin = pd.read_csv("results/scores_rule4ml_0.3.0.csv").set_index("target")
-errors.loc[errors["rule4ml"] == "0.3.0", "rule4ml evaluate() SMAPE %"] = (
-    errors.loc[errors["rule4ml"] == "0.3.0", "target"].map(lambda t: builtin.loc["cycles_max" if t == "cycles" else t, "smape"])
-)
+is_v030 = errors["rule4ml"] == "0.3.0"
+errors.loc[is_v030, "rule4ml evaluate() SMAPE %"] = errors.loc[is_v030, "target"].map(
+    lambda t: builtin.loc["cycles_max" if t == "cycles" else t, "smape"])
 errors.round(2)
-
-# %% [markdown]
-# **3. The GraphNorm bug in 0.2.0.** rule4ml 0.2.0's GNN calls `GraphNorm`
-# without the batch index (`rule4ml/models/architectures.py`, `x_seq = norm(x_seq)`),
-# so it normalizes over every model in the same call: a design's prediction
-# changes depending on which other designs are predicted with it. Upstream fixed
-# this in commit `653a338` ("Normalize each graph separately in the GNN"),
-# released in 0.3.0. SNAC-Pack predicts one model per call, so everything in this
-# notebook uses one-per-call predictions. Here is how much the bug moves the
-# numbers when all 887 designs go through one call instead:
-
-# %%
-together = pd.read_csv("results/predictions_rule4ml_0.2.0_all_in_one_call.csv")
-alone = predictions["0.2.0"]
-moved = pd.DataFrame({
-    target: {
-        "median change %": float(np.median(np.abs(together[target] - alone[target]) / np.abs(alone[target]).clip(lower=1e-9)) * 100),
-        "largest change %": float(np.max(np.abs(together[target] - alone[target]) / np.abs(alone[target]).clip(lower=1e-9)) * 100),
-        "SMAPE % one per call": smape(designs[t_true], alone[target]),
-        "SMAPE % all in one call": smape(designs[t_true], together[target]),
-    }
-    for target, t_true in (("lut", "lut"), ("ff", "ff"), ("dsp", "dsp"), ("cycles_mean", "cycles_mean"))
-}).T
-moved.round(1)
 
 # %% [markdown]
 # ## Main result: pairs that differ only in architecture
 #
-# For every hls4ml setting, take every pair of the models synthesized under it
-# (2,362 pairs over 144 settings). A pair counts as right when rule4ml says the
-# same model is cheaper (or faster) as synthesis does. Pairs tied in synthesis are
-# left out, and exact ties in the prediction count as half right.
+# For every hls4ml setting, take every pair of the models synthesized under it.
+# A pair counts as right when rule4ml says the same model is cheaper (or faster)
+# as synthesis does. Pairs tied in synthesis are left out, and exact ties in the
+# prediction count as half right.
 #
-# Pairs are grouped by **how far apart rule4ml thinks the two designs are**,
-# because that is what the search sees. The 95% intervals come from resampling
-# whole settings with replacement (2,000 times), since every design appears in
-# several pairs.
+# Two kinds of 95% interval:
+#
+# - **over settings** resamples whole hls4ml settings. It answers "how sure are we
+#   about these seven models?"
+# - **over models** resamples whole models. It answers "how much would this move
+#   with a different set of models?" With only seven models this one is much wider,
+#   and it is the honest one for any general claim.
 
 # %%
-def gap_table(version, score, gap="pred_gap", bins=DEFAULT_BINS):
+def pct_right(true, pred, keep):
+    return 100 * pairwise_order(true[keep], pred[keep], SETTINGS[keep])["correct"].mean()
+
+
+def overall_table(keep, label):
+    rows = []
+    for s in ("resource", "cycles"):
+        boot = cluster_bootstrap([(scores[v][s][0][keep], scores[v][s][1][keep]) for v in VERSIONS],
+                                 groups=SETTINGS[keep], clusters=MODELS[keep], n_boot=N_BOOT, seed=0)
+        points = []
+        for k, v in enumerate(VERSIONS):
+            true, pred = scores[v][s]
+            by_setting = bootstrap_accuracy_by_gap(true[keep], pred[keep], groups=SETTINGS[keep], bins=[0.0, np.inf],
+                                                   n_boot=N_BOOT, seed=0, resample="groups").iloc[0]
+            point = pct_right(true, pred, keep)
+            points.append(point)
+            lo, hi = np.nanpercentile(boot[:, k], [2.5, 97.5])
+            rows.append({"models": label, "score": s, "rule4ml": v, "pairs": int(by_setting["n_pairs"]),
+                         "% right": point, "over settings low": by_setting["ci_low"],
+                         "over settings high": by_setting["ci_high"], "over models low": lo, "over models high": hi})
+        diff = boot[:, 1] - boot[:, 0]
+        lo, hi = np.nanpercentile(diff, [2.5, 97.5])
+        rows.append({"models": label, "score": s, "rule4ml": "0.3.0 minus 0.2.0", "pairs": np.nan,
+                     "% right": points[1] - points[0], "over models low": lo, "over models high": hi})
+    return pd.DataFrame(rows)
+
+
+overall = pd.concat([overall_table(EVERYTHING, "all 7"), overall_table(NO_BIPC, "6, without Bipc")],
+                    ignore_index=True)
+overall.round(1)
+
+# %% [markdown]
+# **Leave one model out.** How much each model moves the overall number.
+
+# %%
+leave_one_out = pd.DataFrame([
+    {"left out": m, **{f"{v} {s}": pct_right(*scores[v][s], MODELS != m) for v in VERSIONS for s in ("resource", "cycles")}}
+    for m in ["none"] + sorted(designs["model"].unique())
+])
+leave_one_out.round(1)
+
+# %% [markdown]
+# ## By how far apart rule4ml says the two designs are
+#
+# That is what the search sees. Intervals here are over settings, so they describe
+# these seven models only.
+
+# %%
+def gap_table(version, score, gap="pred_gap", bins=DEFAULT_BINS, keep=EVERYTHING):
     true, pred = scores[version][score]
-    t = bootstrap_accuracy_by_gap(true, pred, groups=designs["setting"], gap=gap, bins=bins,
+    t = bootstrap_accuracy_by_gap(true[keep], pred[keep], groups=SETTINGS[keep], gap=gap, bins=bins,
                                   n_boot=N_BOOT, seed=0, resample="groups")
     t.insert(0, "score", score)
     t.insert(0, "rule4ml", version)
     return t
 
 
-overall = pd.concat([gap_table(v, s, bins=[0.0, np.inf]) for v in VERSIONS for s in ("resource", "cycles")])
-overall[["rule4ml", "score", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
-
-# %%
-by_pred_gap = {(v, s): gap_table(v, s) for v in VERSIONS for s in ("resource", "cycles")}
-pd.concat(by_pred_gap.values())[["rule4ml", "score", "bin", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
-
-# %%
 COLORS = {"0.2.0": "#2a78d6", "0.3.0": "#eb6834"}  # validated categorical slots 1-2
 MARKERS = {"0.2.0": "o", "0.3.0": "s"}
 INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
@@ -231,36 +261,56 @@ def plot_panels(tables, panels, xlabel, path, ncols=None):
     handles, labels = axes.flat[0].get_legend_handles_labels()
     fig.tight_layout(rect=(0, 0, 1, 0.94 if nrows == 1 else 0.965))
     fig.legend(handles, labels, loc="upper center", ncol=2, frameon=False, fontsize=9.5)
-    fig.text(0.01, -0.02, "Tick labels: gap group, then pairs in it for 0.2.0 / 0.3.0. Bars: 95% interval "
-             "from resampling hls4ml settings.", color=MUTED, fontsize=8.5)
+    fig.text(0.01, -0.02, "All seven exemplar models. Tick labels: gap group, then pairs in it for 0.2.0 / 0.3.0. "
+             "Bars: 95% interval from resampling hls4ml settings.", color=MUTED, fontsize=8.5)
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.show()
 
 
+by_pred_gap = {(v, s): gap_table(v, s) for v in VERSIONS for s in ("resource", "cycles")}
 plot_panels(by_pred_gap, [("resource", "Resource score (avg % of LUT/FF/BRAM/DSP)"), ("cycles", "Clock cycles")],
             "How far apart rule4ml says the two designs are", "figures/order_by_predicted_gap.png")
+pd.concat(by_pred_gap.values())[["rule4ml", "score", "bin", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
 
 # %% [markdown]
-# ## The same pairs, grouped by how far apart synthesis says they are
+# ## By how far apart synthesis says they are
 #
-# This answers a slightly different question: how close can two designs really
-# be before rule4ml can't tell which one is cheaper?
+# Read the close-pair groups with care: they hold pairs from only a few model
+# pairs, and each model pair is almost always right or almost always wrong. The
+# table after the figure counts the model pairs in each group.
 
 # %%
 by_true_gap = {(v, s): gap_table(v, s, gap="true_gap") for v in VERSIONS for s in ("resource", "cycles")}
 plot_panels(by_true_gap, [("resource", "Resource score (avg % of LUT/FF/BRAM/DSP)"), ("cycles", "Clock cycles")],
             "How far apart synthesis says the two designs are", "figures/order_by_true_gap.png")
-pd.concat(by_true_gap.values())[["rule4ml", "score", "bin", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
+
+
+def model_pairs_per_bin(version, score, gap="true_gap"):
+    true, pred = scores[version][score]
+    pairs = pairwise_order(true, pred, SETTINGS)
+    codes = np.digitize(pairs[gap], DEFAULT_BINS[1:-1])
+    names = [" vs ".join(sorted(x)) for x in zip(MODELS[pairs["i"]], MODELS[pairs["j"]])]
+    return pd.Series(names).groupby(codes).nunique().reindex(range(len(DEFAULT_BINS) - 1), fill_value=0).to_numpy()
+
+
+true_gap_table = pd.concat(by_true_gap.values())[["rule4ml", "score", "bin", "n_pairs", "pct_correct", "ci_low", "ci_high"]]
+true_gap_table["model pairs"] = np.concatenate([model_pairs_per_bin(v, s) for v in VERSIONS for s in ("resource", "cycles")])
+true_gap_table.round(1)
 
 # %% [markdown]
 # ## Each resource on its own
+#
+# A gap of 50% or more means one value is at least twice the other.
+# BRAM is a small part of the resource score here (median share printed below),
+# so its errors barely move that score.
 
 # %%
 by_resource = {(v, r): gap_table(v, r) for v in VERSIONS for r in ("lut", "ff", "dsp", "bram")}
 plot_panels(by_resource, [("lut", "LUT"), ("ff", "FF"), ("dsp", "DSP"), ("bram", "BRAM")],
             "How far apart rule4ml says the two designs are", "figures/order_by_resource.png", ncols=2)
-pd.concat([gap_table(v, r, bins=[0.0, np.inf]) for v in VERSIONS for r in ("lut", "ff", "dsp", "bram")])[
-    ["rule4ml", "score", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
+bram_share = (100 * designs["bram"] / designs["board"].map(lambda b: BOARDS[b]["max_bram"])) / 4 / truth_resource
+print(f"median share of the true resource score that comes from BRAM: {100 * np.nanmedian(bram_share):.1f}%")
+pd.concat(by_resource.values())[["rule4ml", "score", "bin", "n_pairs", "pct_correct", "ci_low", "ci_high"]].round(1)
 
 # %% [markdown]
 # ## Which model pairs get flipped
@@ -271,10 +321,8 @@ pd.concat([gap_table(v, r, bins=[0.0, np.inf]) for v in VERSIONS for r in ("lut"
 # %%
 def model_pair_table(version, score):
     true, pred = scores[version][score]
-    pairs = pairwise_order(true, pred, groups=designs["setting"])
-    a = designs["model"].to_numpy()[pairs["i"]]
-    b = designs["model"].to_numpy()[pairs["j"]]
-    pairs["models"] = [" vs ".join(sorted(x)) for x in zip(a, b)]
+    pairs = pairwise_order(true, pred, SETTINGS)
+    pairs["models"] = [" vs ".join(sorted(x)) for x in zip(MODELS[pairs["i"]], MODELS[pairs["j"]])]
     out = pairs.groupby("models").agg(settings=("correct", "size"), pct_right=("correct", "mean"),
                                       median_true_gap=("true_gap", "median"))
     out["pct_right"] *= 100
@@ -290,61 +338,160 @@ flips.sort_values("0.2.0 resource pct_right").round(1)
 # ## Split by hls4ml setting
 #
 # SNAC-Pack's default rule4ml setting is 8-bit (`ap_fixed<8,3>`), reuse factor 1
-# and the Latency strategy (`get_default_hls_config` in `utils/tf_global_search.py`),
-# on a zcu102. The exemplar set has no zcu102 runs, so the closest subset is the
-# 8-bit, reuse factor 1, Latency runs on the two Alveo boards.
+# and the Latency strategy on a zcu102 (`get_default_hls_config` in
+# `utils/tf_global_search.py`). The exemplar set has no zcu102 runs, so the
+# closest subset is 8-bit, reuse factor 1, Latency on the two Alveo boards: only
+# 8 settings. SNAC-Pack's call also ends up predicting for Vivado 2019.1 (next
+# section), so the table also shows the 2019.1 runs alone.
 
 # %%
-def overall_on(keep, version, score):
-    true, pred = scores[version][score]
-    t = bootstrap_accuracy_by_gap(true[keep], pred[keep], groups=designs["setting"].to_numpy()[keep],
-                                  gap="pred_gap", bins=[0.0, np.inf], n_boot=N_BOOT, seed=0, resample="groups")
-    return t.iloc[0][["n_pairs", "pct_correct", "ci_low", "ci_high"]]
+def subset_row(name, keep):
+    rows = []
+    for s in ("resource", "cycles"):
+        boot = cluster_bootstrap([(scores[v][s][0][keep], scores[v][s][1][keep]) for v in VERSIONS],
+                                 groups=SETTINGS[keep], clusters=MODELS[keep], n_boot=N_BOOT, seed=0)
+        for k, v in enumerate(VERSIONS):
+            true, pred = scores[v][s]
+            n = len(pairwise_order(true[keep], pred[keep], SETTINGS[keep]))
+            lo, hi = np.nanpercentile(boot[:, k], [2.5, 97.5])
+            rows.append({"subset": name, "score": s, "rule4ml": v, "pairs": n, "% right": pct_right(true, pred, keep),
+                         "over models low": lo, "over models high": hi})
+    return rows
 
 
-subsets = {f"{b}-bit": (designs["bits"] == b) for b in (2, 8, 16)}
-subsets |= {f"reuse factor {rf}": (designs["reuse_factor"] == rf) for rf in (1, 128, 1024)}
-subsets |= {f"{s} strategy": (designs["strategy"] == s) for s in ("Latency", "Resource")}
-subsets["SNAC-Pack default: 8-bit, reuse factor 1, Latency"] = (
-    (designs["bits"] == 8) & (designs["reuse_factor"] == 1) & (designs["strategy"] == "Latency")
-)
-by_setting = pd.DataFrame([
-    {"subset": name, "rule4ml": v, "score": s, **overall_on(keep.to_numpy(), v, s)}
-    for name, keep in subsets.items() for v in VERSIONS for s in ("resource", "cycles")
-])
+bits, rf, strategy = designs["bits"].to_numpy(), designs["reuse_factor"].to_numpy(), designs["strategy"].to_numpy()
+vivado = designs["vivado"].to_numpy()
+default = (bits == 8) & (rf == 1) & (strategy == "Latency")
+subsets = {f"{b}-bit": bits == b for b in (2, 8, 16)}
+subsets |= {f"reuse factor {r}": rf == r for r in (1, 128, 1024)}
+subsets |= {f"{s} strategy": strategy == s for s in ("Latency", "Resource")}
+subsets |= {
+    "default (8-bit, RF 1, Latency)": default,
+    "default, without Bipc": default & NO_BIPC,
+    "default, Vivado 2019.1": default & (vivado == "2019.1"),
+    "default, Vivado 2019.1, without Bipc": default & (vivado == "2019.1") & NO_BIPC,
+}
+by_setting = pd.DataFrame([row for name, keep in subsets.items() for row in subset_row(name, keep)])
 by_setting.round(1)
+
+# %%
+by_vivado = pd.DataFrame([row for vv in ("2019.1", "2020.1") for row in subset_row(f"Vivado {vv}", vivado == vv)])
+by_vivado.round(1)
+
+# %% [markdown]
+# ## How SNAC-Pack calls rule4ml
+#
+# **It passes no tool versions.** `check_snacpack_call.py` calls rule4ml 0.2.0
+# exactly like nac-opt does, on a small jet tagger with nac-opt's default
+# setting. With no hls4ml or Vivado version given, rule4ml returns one row per
+# version combination it knows, and nac-opt keeps the first row. nac-opt itself
+# pins `hls4ml==1.1.0` in `requirements.txt`.
+
+# %%
+call_rows = pd.read_csv("results/snacpack_call_rows_0.2.0.csv", dtype={"HLS4ML Version": str, "Vivado Version": str})
+print(f"{len(call_rows)} rows; nac-opt keeps row 0: hls4ml {call_rows['HLS4ML Version'].iloc[0]}, "
+      f"Vivado {call_rows['Vivado Version'].iloc[0]}")
+call_rows.groupby("HLS4ML Version")["CYCLES"].agg(["min", "max", "count"]).round(1)
+
+# %% [markdown]
+# **rule4ml 0.2.0 ignores the clock period.** Designs that differ only in clock
+# period get identical 0.2.0 predictions, so for 0.2.0 the 144 settings collapse
+# to 72 distinct inputs.
+
+# %%
+group_keys = ["model", "board", "precision", "reuse_factor", "strategy", "vivado", "hls4ml"]
+clock_rows = []
+for v in VERSIONS:
+    columns = ["lut", "ff", "dsp", "bram", CYCLES[v]]
+    p = predictions[v][columns].add_suffix("_pred")
+    joined = pd.concat([designs[group_keys + ["clock_ns"]], p], axis=1)
+    changes = []
+    for _, g in joined.groupby(group_keys):
+        if g["clock_ns"].nunique() == 2:
+            a, b = g.sort_values("clock_ns")[p.columns].to_numpy()[:2]
+            changes.append(np.max(np.abs(a - b) / np.maximum(np.maximum(np.abs(a), np.abs(b)), 1e-9)))
+    clock_rows.append({"rule4ml": v, "pairs differing only in clock": len(changes),
+                       "largest relative change in a prediction": max(changes)})
+pd.DataFrame(clock_rows)
+
+# %% [markdown]
+# **rule4ml 0.3.0 is not a drop-in upgrade for nac-opt.** nac-opt imports
+# `rule4ml.models.wrappers.MultiModelWrapper` and reads the columns `LUT (%)`,
+# `FF (%)`, `BRAM (%)`, `DSP (%)` and `CYCLES`. In 0.3.0:
+
+# %%
+import torch
+from rule4ml.surrogates import MultiSurrogate
+
+
+class JetTagger(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.a, self.b, self.c = torch.nn.Linear(16, 64), torch.nn.Linear(64, 32), torch.nn.Linear(32, 5)
+
+    def forward(self, x):
+        return self.c(torch.relu(self.b(torch.relu(self.a(x)))))
+
+
+estimator = MultiSurrogate()
+estimator.load_default_surrogates()
+columns_030 = estimator.predict(JetTagger(), hls_configs=[{"board": "zcu102", "model": {
+    "precision": "ap_fixed<8,3>", "reuse_factor": 1, "strategy": "Latency"}}]).columns
+print("rule4ml.models.wrappers exists:", importlib.util.find_spec("rule4ml.models.wrappers") is not None)
+print("columns nac-opt reads that 0.3.0 still returns:",
+      [c for c in ("LUT (%)", "FF (%)", "BRAM (%)", "DSP (%)", "CYCLES") if c in columns_030])
+print("0.3.0 names instead:", [c for c in columns_030 if c.startswith(("BRAM", "CYCLES"))])
+
+# %% [markdown]
+# ## The GraphNorm issue in 0.2.0
+#
+# rule4ml 0.2.0's GNN calls `GraphNorm` without the batch index
+# (`rule4ml/models/architectures.py`, `x_seq = norm(x_seq)`), so it normalizes
+# over every model in the same call: a design's prediction changes with the other
+# designs it is predicted alongside. The rule4ml authors fixed this in commit
+# `653a338` ("Normalize each graph separately in the GNN"), released in 0.3.0.
+#
+# SNAC-Pack predicts one model per call, so its search never mixes models, and
+# everything in this notebook uses one-per-call predictions too. Which way 0.2.0
+# is more accurate is not clear: predicting all 887 designs in one call gives a
+# slightly lower SMAPE, which would fit the GNN having been trained on batches,
+# but the training batch size of the shipped weights isn't recorded.
+
+# %%
+together = pd.read_csv("results/predictions_rule4ml_0.2.0_all_in_one_call.csv")
+alone = predictions["0.2.0"]
+moved = pd.DataFrame({
+    target: {
+        "median change per design %": float(np.median(np.abs(together[target] - alone[target]) / np.abs(alone[target]).clip(lower=1e-9)) * 100),
+        "largest change %": float(np.max(np.abs(together[target] - alone[target]) / np.abs(alone[target]).clip(lower=1e-9)) * 100),
+        "SMAPE % one per call": smape(designs[target], alone[target]),
+        "SMAPE % all in one call": smape(designs[target], together[target]),
+    }
+    for target in ("lut", "ff", "dsp", "cycles_mean")
+}).T
+moved.round(1)
 
 # %% [markdown]
 # ## Summary figure
 
 # %%
 summary_rows = [
-    ("resource", "all", "Resource score, all 144 settings"),
-    ("resource", "SNAC-Pack default: 8-bit, reuse factor 1, Latency", "Resource score, SNAC-Pack's default setting"),
-    ("cycles", "all", "Clock cycles, all 144 settings"),
-    ("cycles", "SNAC-Pack default: 8-bit, reuse factor 1, Latency", "Clock cycles, SNAC-Pack's default setting"),
+    ("resource", "all 7", "Resource score, all 7 models"),
+    ("resource", "6, without Bipc", "Resource score, without Bipc"),
+    ("cycles", "all 7", "Clock cycles, all 7 models"),
+    ("cycles", "6, without Bipc", "Clock cycles, without Bipc"),
 ]
-
-
-def summary_value(version, score, subset):
-    if subset == "all":
-        row = overall[(overall["rule4ml"] == version) & (overall["score"] == score)].iloc[0]
-    else:
-        row = by_setting[(by_setting["subset"] == subset) & (by_setting["rule4ml"] == version)
-                         & (by_setting["score"] == score)].iloc[0]
-    return row
-
-
 fig, ax = plt.subplots(figsize=(8.6, 3.9))
 y = np.arange(len(summary_rows))[::-1]
 for k, v in enumerate(VERSIONS):
-    vals = [summary_value(v, score, subset) for score, subset, _ in summary_rows]
-    pct = np.array([r["pct_correct"] for r in vals])
-    high = np.array([r["ci_high"] for r in vals])
-    err = np.array([pct - [r["ci_low"] for r in vals], high - pct])
+    vals = [overall[(overall["models"] == m) & (overall["score"] == s) & (overall["rule4ml"] == v)].iloc[0]
+            for s, m, _ in summary_rows]
+    pct = np.array([r["% right"] for r in vals])
+    low = np.array([r["over models low"] for r in vals])
+    high = np.array([r["over models high"] for r in vals])
     offset = 0.16 if k == 0 else -0.16
-    ax.errorbar(pct, y + offset, xerr=err, fmt=MARKERS[v], color=COLORS[v], markersize=8, elinewidth=2,
-                capsize=3, label=LABELS[v])
+    ax.errorbar(pct, y + offset, xerr=np.array([pct - low, high - pct]), fmt=MARKERS[v], color=COLORS[v],
+                markersize=8, elinewidth=2, capsize=3, label=LABELS[v])
     for xi, hi, yi in zip(pct, high, y + offset):
         ax.text(hi + 0.7, yi, f"{xi:.1f}%", ha="left", va="center", fontsize=9, color=INK)
 ax.axvline(50, linestyle="--", color=MUTED, linewidth=1)
@@ -354,41 +501,30 @@ ax.set_yticklabels([label for _, _, label in summary_rows])
 ax.set_ylim(y[-1] - 0.8, y[0] + 0.5)
 ax.set_xlim(48, 106)
 ax.set_xticks(range(50, 101, 10))
-ax.set_xlabel("% of architecture pairs rule4ml puts in the right order")
+ax.set_xlabel("% of same-setting architecture pairs rule4ml puts in the right order")
 ax.xaxis.grid(True, color=GRID, linewidth=1)
 ax.set_axisbelow(True)
 fig.tight_layout(rect=(0, 0, 1, 0.9))
 fig.legend(*ax.get_legend_handles_labels(), loc="upper center", ncol=2, frameon=False, fontsize=9.5)
-fig.text(0.01, -0.04, "Pairs of different models synthesized with the same hls4ml settings. Bars: 95% interval "
-         "from resampling settings. SNAC-Pack's default setting has 8 settings, 145 pairs.", color=MUTED, fontsize=8.5)
+fig.text(0.01, -0.04, "wa-hls4ml exemplar set. Bars: 95% interval from resampling the models, the main source of "
+         "uncertainty with only seven. SNAC-Pack's hardware-aware search can't build Bipc-like skip connections.",
+         color=MUTED, fontsize=8.5)
 fig.savefig("figures/summary.png", dpi=200, bbox_inches="tight")
 plt.show()
-
-# %% [markdown]
-# ## Split by Vivado version
-#
-# rule4ml 0.3.0 warns that Vivado 2020.1 is absent from its training data, and
-# 489 of the 887 designs used 2020.1. So 0.3.0 is extrapolating on those.
-
-# %%
-by_vivado = pd.DataFrame([
-    {"vivado": vivado, "rule4ml": v, "score": s,
-     **overall_on((designs["vivado"].astype(str) == vivado).to_numpy(), v, s)}
-    for vivado in sorted(designs["vivado"].astype(str).unique()) for v in VERSIONS for s in ("resource", "cycles")
-])
-by_vivado.round(1)
 
 # %% [markdown]
 # ## Save the tables
 
 # %%
-pd.concat(by_pred_gap.values()).to_csv("results/order_by_predicted_gap.csv", index=False)
-pd.concat(by_true_gap.values()).to_csv("results/order_by_true_gap.csv", index=False)
-pd.concat(by_resource.values()).to_csv("results/order_by_resource.csv", index=False)
 overall.to_csv("results/order_overall.csv", index=False)
+leave_one_out.to_csv("results/order_leave_one_model_out.csv", index=False)
+pd.concat(by_pred_gap.values()).to_csv("results/order_by_predicted_gap.csv", index=False)
+true_gap_table.to_csv("results/order_by_true_gap.csv", index=False)
+pd.concat(by_resource.values()).to_csv("results/order_by_resource.csv", index=False)
 flips.to_csv("results/order_by_model_pair.csv")
-errors.to_csv("results/error_scores.csv", index=False)
 by_setting.to_csv("results/order_by_setting.csv", index=False)
 by_vivado.to_csv("results/order_by_vivado.csv", index=False)
+errors.to_csv("results/error_scores.csv", index=False)
 moved.to_csv("results/graphnorm_effect_0.2.0.csv")
+pd.DataFrame(clock_rows).to_csv("results/clock_period_effect.csv", index=False)
 print("saved")

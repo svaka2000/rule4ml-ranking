@@ -120,6 +120,35 @@ def resample_groups(groups, rng):
     return idx, new_groups
 
 
+def cluster_bootstrap(inputs, groups, clusters, n_boot=2000, seed=0):
+    """Percent of pairs in the right order, recomputed after drawing whole clusters with replacement.
+
+    Use it when the units you want to generalize over are the clusters (here,
+    the seven models), not the pairs or the settings.
+
+    `inputs` is a list of (true, pred) arrays over the same records, for example
+    one per rule4ml version. Every input sees the same draws, so subtracting two
+    columns gives a paired difference. Pairs still only count inside a group:
+    two copies of one cluster in the same group have identical true values, so
+    they never form a pair. Draws with no usable pair come back as NaN.
+
+    Returns an array of shape (n_boot, len(inputs)).
+    """
+    groups = np.asarray(groups)
+    clusters = np.asarray(clusters)
+    arrays = [(np.asarray(t, dtype=float), np.asarray(p, dtype=float)) for t, p in inputs]
+    rng = np.random.default_rng(seed)
+    out = np.full((n_boot, len(arrays)), np.nan)
+    for b in range(n_boot):
+        idx, _ = resample_groups(clusters, rng)
+        boot_groups = groups[idx]
+        for k, (t, p) in enumerate(arrays):
+            _, _, correct = _pairs(t[idx], p[idx], boot_groups)
+            if len(correct):
+                out[b, k] = 100.0 * correct.mean()
+    return out
+
+
 def bootstrap_accuracy_by_gap(
     true, pred, groups=None, gap="pred_gap", bins=DEFAULT_BINS, n_boot=1000, seed=0, resample="records"
 ):

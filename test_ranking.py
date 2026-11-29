@@ -4,6 +4,7 @@ import pytest
 from ranking import (
     accuracy_by_gap,
     bootstrap_accuracy_by_gap,
+    cluster_bootstrap,
     pairwise_order,
     relative_gap,
     resample_groups,
@@ -152,6 +153,51 @@ def test_bootstrap_with_an_empty_bin_runs_quietly_and_leaves_it_blank():
         table = bootstrap_accuracy_by_gap(true, true, gap="true_gap", bins=BINS, n_boot=20, seed=0)
     assert np.isnan(table["ci_low"].iloc[0])
     assert table["n_pairs"].iloc[4] == 6
+
+
+def model_grid(n_models=6, n_settings=5, seed=0):
+    """n_models x n_settings designs; pairs only count inside a setting."""
+    rng = np.random.default_rng(seed)
+    models = np.repeat(np.arange(n_models), n_settings)
+    settings = np.tile(np.arange(n_settings), n_models)
+    true = rng.uniform(1, 1000, size=n_models * n_settings)
+    return true, models, settings
+
+
+def test_cluster_bootstrap_of_a_perfect_predictor_is_always_100_percent():
+    true, models, settings = model_grid()
+    samples = cluster_bootstrap([(true, true)], groups=settings, clusters=models, n_boot=50, seed=0)
+    assert samples.shape == (50, 1)
+    assert np.all(samples[~np.isnan(samples)] == 100.0)
+
+
+def test_cluster_bootstrap_uses_the_same_draws_for_every_input():
+    true, models, settings = model_grid()
+    pred = true * np.random.default_rng(1).lognormal(0, 0.5, size=true.size)
+    samples = cluster_bootstrap([(true, pred), (true, pred)], groups=settings, clusters=models, n_boot=100, seed=3)
+    assert np.array_equal(samples[:, 0], samples[:, 1], equal_nan=True)
+
+
+def test_cluster_bootstrap_is_repeatable_with_a_seed():
+    true, models, settings = model_grid()
+    pred = true * np.random.default_rng(1).lognormal(0, 0.5, size=true.size)
+    a = cluster_bootstrap([(true, pred)], groups=settings, clusters=models, n_boot=60, seed=9)
+    b = cluster_bootstrap([(true, pred)], groups=settings, clusters=models, n_boot=60, seed=9)
+    assert np.array_equal(a, b, equal_nan=True)
+
+
+def test_cluster_bootstrap_never_pairs_a_model_with_its_own_copy():
+    import warnings
+
+    # two models, one setting: drawing the same model twice leaves no usable pair
+    true = np.array([10.0, 20.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        samples = cluster_bootstrap([(true, -true)], groups=np.array([0, 0]), clusters=np.array(["a", "b"]),
+                                    n_boot=200, seed=0)
+    filled = samples[~np.isnan(samples)]
+    assert len(filled) < 200  # some draws were a/a or b/b
+    assert np.all(filled == 0.0)  # every real a-vs-b pair is reversed
 
 
 def test_noisier_predictions_order_fewer_pairs_correctly():
