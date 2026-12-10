@@ -85,7 +85,7 @@ uv run pytest
 | `predict_v030.py`, `predict_v020.py` | Predictions from each rule4ml version |
 | `check_snacpack_call.py` | Calls rule4ml 0.2.0 exactly the way nac-opt does and saves every row |
 | `predict_v020_versions.py` | Predicts every design with rule4ml 0.2.0 as if built with hls4ml 0.8.1 and with 1.1.0 |
-| `check_input_sizes.py` | First-layer input sizes in wa-hls4ml's dense training families and in the exemplar models |
+| `check_input_sizes.py` | First-layer input sizes in the test splits of wa-hls4ml's five dense families, and in the exemplar models |
 | `analysis.ipynb` | All results and figures (`analysis.py` is the same notebook as a script) |
 | `results/` | Every table behind the figures, as CSV |
 
