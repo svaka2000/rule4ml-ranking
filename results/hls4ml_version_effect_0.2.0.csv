@@ -1,9 +1,9 @@
-score,models,pairs,% same winner,median 0.8.1 / 1.1.0
-resource,all 7,2358,96.18320610687023,0.9019607843137254
-resource,"6, without Bipc",1711,95.85037989479837,0.902129817444219
-resource,default setting,145,97.93103448275862,0.7295235300590543
-resource,"default setting, without Bipc",106,97.16981132075472,0.7153284671532847
-cycles,all 7,2362,87.34123624047417,1.0559789388401761
-cycles,"6, without Bipc",1715,92.8862973760933,1.0544636540210097
-cycles,default setting,145,69.6551724137931,3.317567111166303
-cycles,"default setting, without Bipc",106,81.13207547169812,3.6023567358207225
+score,models,comparisons,same winner,different winner,tied under 1.1.0,median 0.8.1 / 1.1.0
+resource,all 7,755,725,27,3,0.9015617875056998
+resource,"6, without Bipc",539,515,21,3,0.9015617875056998
+resource,default setting,42,41,1,0,0.7295235300590543
+resource,"default setting, without Bipc",30,29,1,0,0.7295235300590543
+cycles,all 7,756,659,97,0,1.0564361052506799
+cycles,"6, without Bipc",540,503,37,0,1.0548811601353338
+cycles,default setting,42,29,13,0,3.1036988341264333
+cycles,"default setting, without Bipc",30,24,6,0,3.4599619234935126

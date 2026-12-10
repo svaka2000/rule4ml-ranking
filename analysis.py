@@ -335,9 +335,9 @@ flips.columns = [" ".join(c) for c in flips.columns]
 flips.sort_values("0.2.0 resource pct_right").round(1)
 
 # %% [markdown]
-# **Automlp.** Its first layer has 7 inputs, smaller than any network in
-# wa-hls4ml's dense training families, whose smallest is 8 (`check_input_sizes.py`).
-# How much of each version's error involves it:
+# **Automlp.** Its first layer has 7 inputs. In the test splits of all five of
+# wa-hls4ml's dense families (the same generators as training), the smallest is 8
+# (`check_input_sizes.py`). How much of each version's error involves it:
 
 # %%
 automlp_rows = []
@@ -413,9 +413,10 @@ print(f"{len(call_rows)} rows; nac-opt keeps row 0: hls4ml {call_rows['HLS4ML Ve
 call_rows.groupby("HLS4ML Version")["CYCLES"].agg(["min", "max", "count"]).round(1)
 
 # %% [markdown]
-# **rule4ml 0.2.0 ignores the clock period.** Designs that differ only in clock
-# period get identical 0.2.0 predictions, so for 0.2.0 the 144 settings collapse
-# to 72 distinct inputs.
+# **rule4ml 0.2.0 ignores the clock period.** Its README says the predictors
+# assume a 10 ns clock. Designs that differ only in clock period get identical
+# 0.2.0 predictions, so for 0.2.0 the 144 settings collapse to 72 distinct inputs.
+# The 10 ns runs alone are shown after the table.
 
 # %%
 group_keys = ["model", "board", "precision", "reuse_factor", "strategy", "vivado", "hls4ml"]
@@ -431,7 +432,10 @@ for v in VERSIONS:
             changes.append(np.max(np.abs(a - b) / np.maximum(np.maximum(np.abs(a), np.abs(b)), 1e-9)))
     clock_rows.append({"rule4ml": v, "pairs differing only in clock": len(changes),
                        "largest relative change in a prediction": max(changes)})
-pd.DataFrame(clock_rows)
+display(pd.DataFrame(clock_rows))
+at_10ns = (designs["clock_ns"] == 10.0).to_numpy()
+pd.DataFrame([{"rule4ml": v, "score": s, "% right on the 10 ns runs": pct_right(*scores[v][s], at_10ns)}
+              for v in VERSIONS for s in ("resource", "cycles")]).round(1)
 
 # %% [markdown]
 # **rule4ml 0.3.0 is not a drop-in upgrade for nac-opt.** nac-opt imports
@@ -467,7 +471,8 @@ print("0.3.0 names instead:", [c for c in columns_030 if c.startswith(("BRAM", "
 # nac-opt's call ends up using) and once hls4ml 1.1.0 (what nac-opt installs),
 # with Vivado 2019.1 both times. There is no synthesis truth for hls4ml 1.1.0
 # here, so this only counts how often the two versions pick a different winner
-# for the same pair, and how far apart their numbers are.
+# for the same comparison, and how far apart their numbers are. The comparisons
+# are between the seven exemplar models, not real search candidates.
 
 # %%
 by_hls4ml = {h: pd.read_csv(f"results/predictions_rule4ml_0.2.0_hls4ml-{h}_vivado-2019.1.csv") for h in ("0.8.1", "1.1.0")}
@@ -481,16 +486,30 @@ def hls4ml_scores(p):
 
 
 old, new = hls4ml_scores(by_hls4ml["0.8.1"]), hls4ml_scores(by_hls4ml["1.1.0"])
+
+# Vivado is fixed to 2019.1 here and 0.2.0 ignores the clock, so runs that differ only in clock
+# or Vivado version get identical predictions. Count each comparison once: one pair of models
+# on one board at one precision, reuse factor and strategy.
+comparison = (designs["board"] + "|" + designs["precision"] + "|" + designs["reuse_factor"].astype(str)
+              + "|" + designs["strategy"]).to_numpy()
+for scores_by_version in (old, new):
+    for s in ("resource", "cycles"):
+        assert (pd.Series(scores_by_version[s]).groupby([MODELS, comparison]).nunique() == 1).all()
+first_of_each = ~pd.DataFrame({"model": MODELS, "comparison": comparison}).duplicated().to_numpy()
+
 version_rows = []
 for s in ("resource", "cycles"):
     ratio = old[s] / np.where(new[s] == 0, np.nan, new[s])
     for label, keep in (("all 7", EVERYTHING), ("6, without Bipc", NO_BIPC),
                         ("default setting", default), ("default setting, without Bipc", default & NO_BIPC)):
-        # the 0.8.1 order plays the role of "truth": a pair counts as kept when 1.1.0 agrees with it
-        pairs = pairwise_order(old[s][keep], new[s][keep], SETTINGS[keep])
-        version_rows.append({"score": s, "models": label, "pairs": len(pairs),
-                             "% same winner": 100 * pairs["correct"].mean(),
-                             "median 0.8.1 / 1.1.0": float(np.nanmedian(ratio[keep]))})
+        k = keep & first_of_each
+        # the 0.8.1 order plays the role of "truth": a comparison is kept when 1.1.0 agrees with it
+        pairs = pairwise_order(old[s][k], new[s][k], comparison[k])
+        version_rows.append({"score": s, "models": label, "comparisons": len(pairs),
+                             "same winner": int((pairs["correct"] == 1).sum()),
+                             "different winner": int((pairs["correct"] == 0).sum()),
+                             "tied under 1.1.0": int((pairs["correct"] == 0.5).sum()),
+                             "median 0.8.1 / 1.1.0": float(np.nanmedian(ratio[k]))})
 version_effect = pd.DataFrame(version_rows)
 version_effect.round(2)
 
@@ -506,8 +525,8 @@ version_effect.round(2)
 # SNAC-Pack predicts one model per call, so its search never mixes models, and
 # everything in this notebook uses one-per-call predictions too. Which way 0.2.0
 # is more accurate is not clear: predicting all 887 designs in one call gives a
-# slightly lower SMAPE, which would fit the GNN having been trained on batches,
-# but the training batch size of the shipped weights isn't recorded.
+# slightly lower SMAPE for LUT, FF and cycles but a slightly higher one for DSP,
+# and the training batch size of the shipped weights isn't recorded.
 
 # %%
 together = pd.read_csv("results/predictions_rule4ml_0.2.0_all_in_one_call.csv")
