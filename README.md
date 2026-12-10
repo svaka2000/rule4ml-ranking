@@ -15,7 +15,7 @@ The test set is the wa-hls4ml exemplar set: seven science models synthesized und
 
 ## What I found in how nac-opt calls rule4ml
 
-- **It passes no tool versions.** `calculate_hardware_metrics` in `utils/tf_global_search.py` calls `estimator.predict([model], hls_configs=[self.hls_config])` without hls4ml or Vivado versions. So rule4ml 0.2.0 returns 24 rows, one per version combination it knows, and nac-opt keeps the first one: hls4ml 0.8.1 with Vivado 2019.1. But nac-opt itself installs hls4ml 1.1.0 (`requirements.txt`). For a small jet tagger at nac-opt's default setting, the hls4ml 0.8.1 rows predict 112 to 128 clock cycles and the 1.1.0 rows predict 39 to 59 (`check_snacpack_call.py`). I haven't measured whether this changes which models the search keeps.
+- **It passes no tool versions.** `calculate_hardware_metrics` in `utils/tf_global_search.py` calls `estimator.predict([model], hls_configs=[self.hls_config])` without hls4ml or Vivado versions. So rule4ml 0.2.0 returns 24 rows, one per version combination it knows, and nac-opt keeps the first one: hls4ml 0.8.1 with Vivado 2019.1. But nac-opt itself installs hls4ml 1.1.0 (`requirements.txt`). For a small jet tagger at nac-opt's default setting, the hls4ml 0.8.1 rows predict 112 to 128 clock cycles and the 1.1.0 rows predict 39 to 59 (`check_snacpack_call.py`). To see whether that changes which design wins, `predict_v020_versions.py` predicts every exemplar design once as if built with hls4ml 0.8.1 and once with 1.1.0. On the resource score, 96% of same-setting pairs keep the same winner. On clock cycles, 87% do. At nac-opt's default setting (8-bit, reuse factor 1, Latency), only 81.1% do, without Bipc (106 pairs), and the 0.8.1 estimate is a median 3.6 times the 1.1.0 one. There's no hls4ml 1.1.0 synthesis data here, so this shows that the version changes the ranking, not which estimate is right.
 - **rule4ml 0.3.0 is not a drop-in upgrade.** The `rule4ml.models.wrappers` module that nac-opt imports no longer exists. The `BRAM (%)` and `CYCLES` columns nac-opt reads are now `BRAM_36K (%)` and `CYCLES_MIN`/`CYCLES_MAX`.
 - **rule4ml 0.2.0 ignores the clock period.** In all 397 pairs of designs that differ only in clock period, both designs get identical 0.2.0 predictions.
 - **rule4ml 0.2.0's GNN normalizes across the whole predict call.** It calls `GraphNorm` without the batch index (`rule4ml/models/architectures.py`, `x_seq = norm(x_seq)`), so a design's prediction depends on which other designs are predicted with it. One design gets 14,405 LUTs predicted alone and 11,533 when all 887 designs go in one call. The rule4ml authors fixed this on Nov 13 in commit `653a338` ("Normalize each graph separately in the GNN"), which shipped in 0.3.0. SNAC-Pack predicts one model per call, so its search never mixes models, and every 0.2.0 result here uses one model per call too. It isn't clear which way 0.2.0 is more accurate: predicting all 887 designs in one call gives slightly lower error (LUT SMAPE 81.8% vs 85.3%), which would fit training on batches, but the batch size used to train the shipped weights isn't recorded.
@@ -26,6 +26,7 @@ The test set is the wa-hls4ml exemplar set: seven science models synthesized und
 - **Close pairs.** When two designs' real latencies are within 5% of each other, 0.2.0 picks the faster one 54.3% of the time and 0.3.0 76.0% of the time. Those 129 pairs come from only 10 model pairs, and each model pair is mostly right or mostly wrong, so this measures those model pairs more than closeness itself.
 - **BRAM.** When 0.2.0 predicts one design needs at least twice the BRAM of the other, the other design is the one that needs more in 91% of those pairs (169 pairs). BRAM is a median 0.6% of the resource score here, so this barely moves that score.
 - **Reuse factor 1024.** 0.2.0 orders the resource score right for 74.0% of pairs, compared with 94.8% for 0.3.0. Resampling the models, 0.2.0's number could be anywhere from 42% to 98%.
+- **Automlp.** Almost half of 0.2.0's resource-score misses (48.2%) involve Automlp, whose first layer has 7 inputs. The smallest input in wa-hls4ml's dense training families is 8 (`check_input_sizes.py`). 0.3.0, trained on the same data, gets 96.1% of Automlp's pairs right on the resource score.
 - Figures: [pairs by how far apart rule4ml says they are](figures/order_by_predicted_gap.png), [by how far apart synthesis says they are](figures/order_by_true_gap.png), and [each resource on its own](figures/order_by_resource.png).
 
 ## What I tested
@@ -56,6 +57,7 @@ The test set is the wa-hls4ml exemplar set: seven science models synthesized und
 ```bash
 uv sync                          # Python 3.12 environment with rule4ml 0.3.0
 uv run python predict_v030.py    # downloads the exemplar set, predicts with 0.3.0
+uv run python check_input_sizes.py
 ```
 
 rule4ml 0.2.0 needs Python 3.11 and TensorFlow 2.15, so it runs in a nac-opt environment instead (nac-opt's `requirements.txt` pins `rule4ml==0.2.0`). I used Python 3.11.15 with rule4ml 0.2.0, TensorFlow 2.15.1, Keras 2.15.0, torch 2.6.0 and torch-geometric 2.8.1:
@@ -63,6 +65,7 @@ rule4ml 0.2.0 needs Python 3.11 and TensorFlow 2.15, so it runs in a nac-opt env
 ```bash
 /path/to/nac-opt-env/bin/python predict_v020.py
 /path/to/nac-opt-env/bin/python check_snacpack_call.py
+/path/to/nac-opt-env/bin/python predict_v020_versions.py
 ```
 
 Then the analysis and the tests:
@@ -81,6 +84,8 @@ uv run pytest
 | `exemplar.py` | Reads the exemplar set; SNAC-Pack's resource score |
 | `predict_v030.py`, `predict_v020.py` | Predictions from each rule4ml version |
 | `check_snacpack_call.py` | Calls rule4ml 0.2.0 exactly the way nac-opt does and saves every row |
+| `predict_v020_versions.py` | Predicts every design with rule4ml 0.2.0 as if built with hls4ml 0.8.1 and with 1.1.0 |
+| `check_input_sizes.py` | First-layer input sizes in wa-hls4ml's dense training families and in the exemplar models |
 | `analysis.ipynb` | All results and figures (`analysis.py` is the same notebook as a script) |
 | `results/` | Every table behind the figures, as CSV |
 

@@ -1,0 +1,12 @@
+source,networks,smallest input,% with input below 16
+wa-hls4ml test/2_20,1432,16,0.0
+wa-hls4ml test/2layer,9797,8,5.39961212616107
+wa-hls4ml test/latency,4320,8,7.662037037037036
+wa-hls4ml test/resource,3278,8,4.179377669310555
+exemplar Anomaly,133,128,0.0
+exemplar Automlp,127,7,100.0
+exemplar Bipc,119,36,0.0
+exemplar Cookie,130,512,0.0
+exemplar Jet,124,16,0.0
+exemplar Particle,128,14,100.0
+exemplar Quarks,126,10,100.0

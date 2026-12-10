@@ -335,6 +335,25 @@ flips.columns = [" ".join(c) for c in flips.columns]
 flips.sort_values("0.2.0 resource pct_right").round(1)
 
 # %% [markdown]
+# **Automlp.** Its first layer has 7 inputs, smaller than any network in
+# wa-hls4ml's dense training families, whose smallest is 8 (`check_input_sizes.py`).
+# How much of each version's error involves it:
+
+# %%
+automlp_rows = []
+for v in VERSIONS:
+    for s in ("resource", "cycles"):
+        pairs = pairwise_order(*scores[v][s], SETTINGS)
+        with_automlp = (MODELS[pairs["i"]] == "Automlp") | (MODELS[pairs["j"]] == "Automlp")
+        miss = 1 - pairs["correct"].to_numpy()
+        automlp_rows.append({"rule4ml": v, "score": s, "% of pairs with Automlp": 100 * with_automlp.mean(),
+                             "% of misses with Automlp": 100 * miss[with_automlp].sum() / miss.sum(),
+                             "% right with Automlp": 100 * (1 - miss[with_automlp].mean()),
+                             "% right without Automlp": 100 * (1 - miss[~with_automlp].mean())})
+automlp_effect = pd.DataFrame(automlp_rows)
+automlp_effect.round(1)
+
+# %% [markdown]
 # ## Split by hls4ml setting
 #
 # SNAC-Pack's default rule4ml setting is 8-bit (`ap_fixed<8,3>`), reuse factor 1
@@ -443,6 +462,39 @@ print("columns nac-opt reads that 0.3.0 still returns:",
 print("0.3.0 names instead:", [c for c in columns_030 if c.startswith(("BRAM", "CYCLES"))])
 
 # %% [markdown]
+# **Does the hls4ml version change the ranking?** `predict_v020_versions.py`
+# predicts every design twice with rule4ml 0.2.0, once told hls4ml 0.8.1 (what
+# nac-opt's call ends up using) and once hls4ml 1.1.0 (what nac-opt installs),
+# with Vivado 2019.1 both times. There is no synthesis truth for hls4ml 1.1.0
+# here, so this only counts how often the two versions pick a different winner
+# for the same pair, and how far apart their numbers are.
+
+# %%
+by_hls4ml = {h: pd.read_csv(f"results/predictions_rule4ml_0.2.0_hls4ml-{h}_vivado-2019.1.csv") for h in ("0.8.1", "1.1.0")}
+for p in by_hls4ml.values():
+    assert (p["uuid"] == designs["uuid"]).all()
+
+
+def hls4ml_scores(p):
+    return {"resource": avg_resource_pct(p["lut"], p["ff"], p["bram"], p["dsp"], designs["board"], round_digits=2),
+            "cycles": p["cycles_mean"].to_numpy()}
+
+
+old, new = hls4ml_scores(by_hls4ml["0.8.1"]), hls4ml_scores(by_hls4ml["1.1.0"])
+version_rows = []
+for s in ("resource", "cycles"):
+    ratio = old[s] / np.where(new[s] == 0, np.nan, new[s])
+    for label, keep in (("all 7", EVERYTHING), ("6, without Bipc", NO_BIPC),
+                        ("default setting", default), ("default setting, without Bipc", default & NO_BIPC)):
+        # the 0.8.1 order plays the role of "truth": a pair counts as kept when 1.1.0 agrees with it
+        pairs = pairwise_order(old[s][keep], new[s][keep], SETTINGS[keep])
+        version_rows.append({"score": s, "models": label, "pairs": len(pairs),
+                             "% same winner": 100 * pairs["correct"].mean(),
+                             "median 0.8.1 / 1.1.0": float(np.nanmedian(ratio[keep]))})
+version_effect = pd.DataFrame(version_rows)
+version_effect.round(2)
+
+# %% [markdown]
 # ## The GraphNorm issue in 0.2.0
 #
 # rule4ml 0.2.0's GNN calls `GraphNorm` without the batch index
@@ -527,4 +579,6 @@ by_vivado.to_csv("results/order_by_vivado.csv", index=False)
 errors.to_csv("results/error_scores.csv", index=False)
 moved.to_csv("results/graphnorm_effect_0.2.0.csv")
 pd.DataFrame(clock_rows).to_csv("results/clock_period_effect.csv", index=False)
+version_effect.to_csv("results/hls4ml_version_effect_0.2.0.csv", index=False)
+automlp_effect.to_csv("results/automlp_effect.csv", index=False)
 print("saved")
