@@ -226,7 +226,7 @@ plt.rcParams.update({
     "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED, "ytick.color": MUTED,
     "text.color": INK, "font.size": 10.5, "axes.spines.top": False, "axes.spines.right": False,
 })
-LABELS = {"0.2.0": "rule4ml 0.2.0 (GNN, used by nac-opt)", "0.3.0": "rule4ml 0.3.0 (Transformer, Nov 2026)"}
+LABELS = {"0.2.0": "rule4ml 0.2.0 (GNN)", "0.3.0": "rule4ml 0.3.0 (Transformer)"}
 
 
 def plot_panels(tables, panels, xlabel, path, ncols=None):
@@ -572,14 +572,14 @@ ax.set_yticklabels([label for _, _, label in summary_rows])
 ax.set_ylim(y[-1] - 0.8, y[0] + 0.5)
 ax.set_xlim(48, 106)
 ax.set_xticks(range(50, 101, 10))
-ax.set_xlabel("% of same-setting architecture pairs rule4ml puts in the right order")
+ax.set_xlabel("% of pairs rule4ml puts in the right order (two different models, same setting)")
 ax.xaxis.grid(True, color=GRID, linewidth=1)
 ax.set_axisbelow(True)
 fig.tight_layout(rect=(0, 0, 1, 0.9))
 fig.legend(*ax.get_legend_handles_labels(), loc="upper center", ncol=2, frameon=False, fontsize=9.5)
-fig.text(0.01, -0.04, "wa-hls4ml exemplar set. Bars: 95% interval from resampling the models, the main source of "
-         "uncertainty with only seven. SNAC-Pack's hardware-aware search can't build Bipc-like skip connections.",
-         color=MUTED, fontsize=8.5)
+fig.text(0.01, -0.02, "wa-hls4ml exemplar set, 2,362 pairs. Resource score: mean of LUT, FF, BRAM and DSP % of the board.\n"
+         "Bars: 95% interval from resampling the seven models. Bipc is the only model with skip connections.",
+         color=MUTED, fontsize=8.5, va="top")
 fig.savefig("figures/summary.png", dpi=200, bbox_inches="tight")
 plt.show()
 
